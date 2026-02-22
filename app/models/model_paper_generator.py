@@ -30,52 +30,55 @@ class GenerationConfig:
 
 
 class ModelPaperGenerator:
-    """
-    Generator for O/L Mathematics model paper questions.
-    Separate methods for each question type with specialized prompts.
-    """
-    
+
     def __init__(self, api_key: str):
-        """Initialize the generator"""
+        """Initialize the generator with a dedicated API key"""
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required")
-        
+
         self.api_key = api_key
-        genai.configure(api_key=api_key)
-        
+
+
         self.model_name = "gemini-2.5-flash"
         self.model = None
-        
+
         self.last_request_time = 0
         self.min_request_interval = 2
-        
+
         self.generation_config = {
             'temperature': 0.8,
             'top_p': 0.95,
             'top_k': 40,
             'max_output_tokens': 8192,
         }
-        
+
         self.safety_settings = [
             {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
             {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
             {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
             {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
         ]
-        
+
         # Past paper data
         self.past_paper_questions: List[Dict] = []
         self.past_paper_by_topic: Dict[str, List[Dict]] = {}
         self.past_paper_by_type: Dict[str, List[Dict]] = {}
         self.available_topics: List[str] = []
         self.past_papers_loaded = False
-        
-        print("✅ Model Paper Generator initialized")
-    
+
+        # Masked key for logging
+        self._masked_key = f"{api_key[:8]}...{api_key[-4:]}" if len(api_key) > 12 else "***"
+        print(f"✅ Model Paper Generator initialized (Key: {self._masked_key})")
+
     def _ensure_model(self):
-        """Lazy load the Gemini model"""
+        """Configure genai with THIS instance's key and load model"""
+        genai.configure(api_key=self.api_key)
         if self.model is None:
-            print(f"Loading model: {self.model_name}")
+            print(f"Loading model: {self.model_name} (Key: {self._masked_key})")
+            self.model = genai.GenerativeModel(self.model_name)
+        else:
+            # Re-configure even if model exists, because another instance
+            # may have called genai.configure with a different key
             self.model = genai.GenerativeModel(self.model_name)
     
     def _rate_limit_wait(self):
@@ -779,26 +782,25 @@ ESSAY_END
     def _parse_essay_response(self, text: str) -> List[Dict]:
         """Parse essay type questions from response."""
         questions = []
-        
+
         # Split by ESSAY_START...ESSAY_END
         pattern = r'ESSAY_START(.*?)ESSAY_END'
         matches = re.findall(pattern, text, re.DOTALL)
-        
+
         if not matches:
-            # Try splitting by ---
             parts = text.split('---')
             for part in parts:
                 if 'SCENARIO:' in part or 'SUB_QUESTION:' in part:
                     matches.append(part)
-        
+
         for match in matches:
             try:
                 q_data = {}
-                
+
                 # Extract number
                 num_match = re.search(r'NUMBER:\s*(\d+)', match)
                 q_data['question_number'] = int(num_match.group(1)) if num_match else len(questions) + 1
-                
+
                 # Extract topics
                 topics_match = re.search(r'TOPICS?:\s*(.+?)(?:\n|$)', match)
                 if topics_match:
@@ -806,58 +808,113 @@ ESSAY_END
                     q_data['topics'] = [t.strip() for t in topics_str.split(',')]
                 else:
                     q_data['topics'] = []
-                
+
                 # Extract scenario
                 scenario_match = re.search(r'SCENARIO:\s*(.+?)(?=\nSUB_QUESTION:|$)', match, re.DOTALL)
                 q_data['question'] = scenario_match.group(1).strip() if scenario_match else ""
-                
-                # Extract sub-questions (same pattern as structured)
-                sub_questions = []
-                sub_pattern = r'SUB_QUESTION:\s*\(([ivxIVX\d]+)\)[^\n]*\n(?:TEXT:\s*)?(.+?)(?:\n\s*STEPS:|ANSWER:)(.*?)(?=SUB_QUESTION:|ESSAY_END|---|\Z)'
-                sub_matches = re.findall(sub_pattern, match, re.DOTALL)
-                
-                for label, sub_text, rest in sub_matches:
-                    sub_q = {
-                        "sub_question_label": f"({label.strip()})",
-                        "sub_question": sub_text.strip(),
-                        "answer_steps": []
-                    }
-                    
-                    # Extract steps
-                    steps_match = re.search(r'STEPS:(.*?)(?=ANSWER:|SUB_QUESTION:|$)', rest, re.DOTALL)
-                    if steps_match:
-                        step_lines = steps_match.group(1).strip().split('\n')
-                        for line in step_lines:
-                            line = line.strip().lstrip('-').strip()
-                            if '=' in line:
-                                parts = line.split('=', 1)
-                                sub_q['answer_steps'].append({
-                                    "description": parts[0].strip(),
-                                    "value": parts[1].strip()
-                                })
-                    
-                    # Extract answer
-                    ans_match = re.search(r'ANSWER:\s*(.+?)(?:\n|$)', rest)
-                    if ans_match:
-                        sub_q['answer'] = ans_match.group(1).strip()
-                    
-                    if sub_q['sub_question']:
-                        sub_questions.append(sub_q)
-                
+
+                # ===== Extract sub-questions by splitting =====
+                sub_questions = self._extract_sub_questions(match)
                 q_data['sub_questions'] = sub_questions
-                
-                # Only add if we have scenario and at least 3 sub-questions
+
                 if q_data['question'] and len(q_data['question']) > 50 and len(sub_questions) >= 3:
                     questions.append(q_data)
                 else:
                     print(f"  ⚠️ Skipped: scenario_len={len(q_data.get('question', ''))}, sub_qs={len(sub_questions)}")
-                    
+
             except Exception as e:
                 print(f"  ⚠️ Parse error: {e}")
                 continue
-        
+
         return questions
-    
+
+    def _extract_sub_questions(self, text: str) -> List[Dict]:
+        """
+        Reliably extract sub-questions from a block of text.
+        Works for both structured and essay question formats.
+        
+        Instead of one complex regex, splits text at each SUB_QUESTION marker
+        and parses each block independently.
+        """
+        sub_questions = []
+
+        # Split at each SUB_QUESTION boundary
+        # This gives us individual blocks like:
+        #   (i)\nTEXT: ...\nSTEPS:\n- ...\nANSWER: ...
+        parts = re.split(r'SUB_QUESTION:\s*', text)
+
+        for part in parts:
+            part = part.strip()
+            if not part:
+                continue
+
+            # Extract label — matches (අ), (i), (1), etc.
+            label_match = re.match(r'\(([^)]+)\)', part)
+            if not label_match:
+                continue
+
+            label = label_match.group(1).strip()
+
+            # Extract TEXT
+            text_match = re.search(r'TEXT:\s*(.+?)(?=\nSTEPS:|\nANSWER:|\nSUB_QUESTION:|\Z)', part, re.DOTALL)
+            sub_text = text_match.group(1).strip() if text_match else ""
+
+            # If no TEXT: marker, try to get text after the label line
+            if not sub_text:
+                # Get everything after the label line until STEPS or ANSWER
+                after_label = re.sub(r'^\([^)]+\)[^\n]*\n?', '', part, count=1)
+                text_match2 = re.match(r'(.+?)(?=\nSTEPS:|\nANSWER:|\Z)', after_label, re.DOTALL)
+                sub_text = text_match2.group(1).strip() if text_match2 else ""
+
+            if not sub_text:
+                continue
+
+            # Extract STEPS
+            answer_steps = []
+            steps_match = re.search(r'STEPS:\s*(.*?)(?=\nANSWER:|\nSUB_QUESTION:|\nSTRUCTURED_END|\nESSAY_END|\Z)', part, re.DOTALL)
+            if steps_match:
+                steps_text = steps_match.group(1).strip()
+                step_lines = steps_text.split('\n')
+                for line in step_lines:
+                    line = line.strip().lstrip('-').lstrip('•').strip()
+                    if not line:
+                        continue
+                    if '=' in line:
+                        eq_parts = line.split('=', 1)
+                        answer_steps.append({
+                            "description": eq_parts[0].strip(),
+                            "value": eq_parts[1].strip()
+                        })
+                    elif line:
+                        # Step without = sign — treat as description-only
+                        answer_steps.append({
+                            "description": line,
+                            "value": ""
+                        })
+
+            # Extract ANSWER
+            answer = ""
+            answer_match = re.search(r'ANSWER:\s*(.+?)(?:\n|$)', part)
+            if answer_match:
+                answer = answer_match.group(1).strip()
+
+            # If no ANSWER found, try to use the last step's value
+            if not answer and answer_steps:
+                last_step = answer_steps[-1]
+                if last_step.get("value"):
+                    answer = last_step["value"]
+
+            sub_q = {
+                "sub_question_label": f"({label})",
+                "sub_question": sub_text,
+                "answer_steps": answer_steps,
+                "answer": answer if answer else None,
+            }
+
+            sub_questions.append(sub_q)
+
+        return sub_questions
+
     def generate_essay_questions(
         self,
         count: int = 5,
