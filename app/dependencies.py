@@ -2,7 +2,7 @@ import os
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
-from typing import Optional
+from typing import Optional, Dict
 
 from app.database import users_collection
 from app.auth_utils import SECRET_KEY, ALGORITHM
@@ -26,7 +26,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-
+    
     user = await users_collection.find_one({"email": email})
     if user is None:
         raise credentials_exception
@@ -48,55 +48,98 @@ def get_rag_system() -> SinhalaRAGSystem:
     return _rag_instance
 
 
-# ==================== Model Paper Generator Dependencies ====================
-# Each question type gets its own generator instance with its own API key
-#
-#   GEMINI_API_KEY   → Short Answer questions
-#   GEMINI_API_KEY_1 → Structured questions
-#   GEMINI_API_KEY_2 → Essay Type questions
+# ==================== 3 Separate Model Paper Generators ====================
 
 _short_answer_generator: Optional[ModelPaperGenerator] = None
 _structured_generator: Optional[ModelPaperGenerator] = None
 _essay_generator: Optional[ModelPaperGenerator] = None
 
-
-def _init_generator(env_var: str, label: str) -> ModelPaperGenerator:
-    """Helper to create a generator with a specific API key"""
-    api_key = os.getenv(env_var)
-    if not api_key:
-        raise HTTPException(
-            status_code=500,
-            detail=f"{env_var} not configured for {label} generation"
-        )
-    print(f"🚀 Initializing {label} Generator ({env_var})...")
-    generator = ModelPaperGenerator(api_key=api_key)
-    return generator
+# Track initialization status
+_generators_initialized = False
 
 
 def get_short_answer_generator() -> ModelPaperGenerator:
-    """Generator for short answer questions — uses GEMINI_API_KEY"""
+    """Short answer questions → GEMINI_API_KEY"""
     global _short_answer_generator
     if _short_answer_generator is None:
-        _short_answer_generator = _init_generator("GEMINI_API_KEY", "Short Answer")
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise HTTPException(status_code=500, detail="GEMINI_API_KEY not configured")
+        print("🚀 Initializing Short Answer Generator (GEMINI_API_KEY)...")
+        _short_answer_generator = ModelPaperGenerator(api_key=api_key)
     return _short_answer_generator
 
 
 def get_structured_generator() -> ModelPaperGenerator:
-    """Generator for structured questions — uses GEMINI_API_KEY_1"""
+    """Structured questions → GEMINI_API_KEY_1"""
     global _structured_generator
     if _structured_generator is None:
-        _structured_generator = _init_generator("GEMINI_API_KEY_1", "Structured")
+        api_key = os.getenv("GEMINI_API_KEY_1")
+        if not api_key:
+            raise HTTPException(status_code=500, detail="GEMINI_API_KEY_1 not configured")
+        print("🚀 Initializing Structured Generator (GEMINI_API_KEY_1)...")
+        _structured_generator = ModelPaperGenerator(api_key=api_key)
     return _structured_generator
 
 
 def get_essay_generator() -> ModelPaperGenerator:
-    """Generator for essay questions — uses GEMINI_API_KEY_2"""
+    """Essay questions → GEMINI_API_KEY_2"""
     global _essay_generator
     if _essay_generator is None:
-        _essay_generator = _init_generator("GEMINI_API_KEY_2", "Essay Type")
+        api_key = os.getenv("GEMINI_API_KEY_2")
+        if not api_key:
+            raise HTTPException(status_code=500, detail="GEMINI_API_KEY_2 not configured")
+        print("🚀 Initializing Essay Generator (GEMINI_API_KEY_2)...")
+        _essay_generator = ModelPaperGenerator(api_key=api_key)
     return _essay_generator
 
 
 def get_model_paper_generator() -> ModelPaperGenerator:
-    """Legacy — returns the short answer generator for status/topics endpoints"""
+    """Legacy: returns short answer generator for status/topics endpoints"""
     return get_short_answer_generator()
+
+
+def ensure_all_generators_loaded(
+    past_papers_path: str = "data/extracted_text/model_paper_questions.json"
+) -> Dict[str, bool]:
+    """
+    Ensure ALL 3 generators have past papers loaded.
+    This is idempotent — safe to call multiple times.
+    Returns dict with load status for each generator.
+    """
+    global _generators_initialized
+    
+    generators = {
+        "short_answer": get_short_answer_generator(),
+        "structured": get_structured_generator(),
+        "essay": get_essay_generator(),
+    }
+    
+    results = {}
+    for name, gen in generators.items():
+        if gen.past_papers_loaded:
+            results[name] = True
+            print(f"  ✅ {name}: already loaded")
+        else:
+            try:
+                loaded = gen.load_past_paper_questions(past_papers_path)
+                results[name] = loaded
+                print(f"  {'✅' if loaded else '❌'} {name}: {'loaded' if loaded else 'failed'}")
+            except Exception as e:
+                results[name] = False
+                print(f"  ❌ {name}: error - {e}")
+    
+    _generators_initialized = all(results.values())
+    return results
+
+
+def are_generators_ready() -> bool:
+    """Quick check if all generators have past papers loaded"""
+    try:
+        return (
+            get_short_answer_generator().past_papers_loaded
+            and get_structured_generator().past_papers_loaded
+            and get_essay_generator().past_papers_loaded
+        )
+    except Exception:
+        return False

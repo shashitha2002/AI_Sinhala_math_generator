@@ -29,6 +29,15 @@ class GenerationConfig:
     batch_size: int = 5
 
 
+@dataclass
+class ModelPaperConfig:
+    """Configuration for model paper generation"""
+    short_answer_count: int = 25
+    structured_count: int = 5
+    essay_count: int = 10
+    api_delay: float = 4.0
+
+
 class ModelPaperGenerator:
 
     def __init__(self, api_key: str):
@@ -998,3 +1007,141 @@ ESSAY_END
             "topics_used": list(set(topics)),
             "generation_time_seconds": generation_time
         }
+    
+    # ==================== Model Paper Generation ====================
+    
+    def generate_model_paper(self, config: ModelPaperConfig, progress_callback=None):
+        """
+        Generate a complete model paper with all question types
+        
+        Args:
+            config: ModelPaperConfig with counts for each type
+            progress_callback: Optional callback for progress updates
+        
+        Returns:
+            Dictionary with complete model paper data
+        """
+        self._ensure_model()
+        
+        paper_start_time = time.time()
+        paper_id = f"MP_{time.strftime('%Y%m%d_%H%M%S')}"
+        
+        all_topics = set()
+        total_api_calls = 0
+        success_counts = {
+            "short_answer": {"requested": config.short_answer_count, "generated": 0},
+            "structured": {"requested": config.structured_count, "generated": 0},
+            "essay_type": {"requested": config.essay_count, "generated": 0}
+        }
+        
+        print(f"\n{'='*60}")
+        print(f"🎓 GENERATING MODEL PAPER: {paper_id}")
+        print(f"{'='*60}")
+        
+        # Generate short answer questions
+        print(f"\n📝 STEP 1: Short Answer Questions ({config.short_answer_count} questions)")
+        print(f"{'='*60}")
+        
+        if progress_callback:
+            progress_callback({
+                "current_type": "short_answer",
+                "generated": 0,
+                "total": config.short_answer_count + config.structured_count + config.essay_count,
+                "api_calls": 0
+            })
+        
+        short_answer_result = self.generate_short_answer_questions(
+            count=config.short_answer_count,
+            api_delay=config.api_delay
+        )
+        
+        short_answer_questions = short_answer_result["questions"]
+        all_topics.update(short_answer_result["topics_used"])
+        success_counts["short_answer"]["generated"] = len(short_answer_questions)
+        
+        print(f"\n✅ Generated {len(short_answer_questions)}/{config.short_answer_count} short answer questions")
+        
+        # Generate structured questions
+        print(f"\n📝 STEP 2: Structured Questions ({config.structured_count} questions)")
+        print(f"{'='*60}")
+        
+        if progress_callback:
+            progress_callback({
+                "current_type": "structured",
+                "generated": len(short_answer_questions),
+                "total": config.short_answer_count + config.structured_count + config.essay_count,
+                "api_calls": total_api_calls
+            })
+        
+        structured_result = self.generate_structured_questions(
+            count=config.structured_count,
+            api_delay=config.api_delay
+        )
+        
+        structured_questions = structured_result["questions"]
+        all_topics.update(structured_result["topics_used"])
+        success_counts["structured"]["generated"] = len(structured_questions)
+        
+        print(f"\n✅ Generated {len(structured_questions)}/{config.structured_count} structured questions")
+        
+        # Generate essay questions
+        print(f"\n📝 STEP 3: Essay Type Questions ({config.essay_count} questions)")
+        print(f"{'='*60}")
+        
+        if progress_callback:
+            progress_callback({
+                "current_type": "essay_type",
+                "generated": len(short_answer_questions) + len(structured_questions),
+                "total": config.short_answer_count + config.structured_count + config.essay_count,
+                "api_calls": total_api_calls
+            })
+        
+        essay_result = self.generate_essay_questions(
+            count=config.essay_count,
+            api_delay=config.api_delay
+        )
+        
+        essay_questions = essay_result["questions"]
+        all_topics.update(essay_result["topics_used"])
+        success_counts["essay_type"]["generated"] = len(essay_questions)
+        
+        print(f"\n✅ Generated {len(essay_questions)}/{config.essay_count} essay questions")
+        
+        # Compile final model paper
+        total_generation_time = round(time.time() - paper_start_time, 2)
+        
+        model_paper = {
+            "paper_id": paper_id,
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "questions": {
+                "short_answer": short_answer_questions,
+                "structured": structured_questions,
+                "essay_type": essay_questions
+            },
+            "metadata": {
+                "topics_used": sorted(list(all_topics)),
+                "api_calls": total_api_calls,
+                "generation_time_seconds": total_generation_time,
+                "success_rate": success_counts
+            }
+        }
+        
+        print(f"\n{'='*60}")
+        print(f"✅ MODEL PAPER GENERATION COMPLETE")
+        print(f"{'='*60}")
+        print(f"📊 Summary:")
+        print(f"   - Paper ID: {paper_id}")
+        print(f"   - Total Questions: {len(short_answer_questions) + len(structured_questions) + len(essay_questions)}")
+        print(f"   - Topics: {len(all_topics)}")
+        print(f"   - Time: {total_generation_time}s")
+        print(f"{'='*60}\n")
+        
+        if progress_callback:
+            progress_callback({
+                "current_type": "complete",
+                "generated": len(short_answer_questions) + len(structured_questions) + len(essay_questions),
+                "total": config.short_answer_count + config.structured_count + config.essay_count,
+                "api_calls": total_api_calls
+            })
+        
+        return model_paper
