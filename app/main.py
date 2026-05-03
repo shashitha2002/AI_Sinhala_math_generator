@@ -34,13 +34,13 @@ async def startup_event():
         # Load RAG data
         rag = get_rag_system()
         rag.load_all_data()
-        print("✅ RAG Data Loaded")
+        print("RAG Data Loaded")
         
         # Load Model Paper Generator data
         generator = get_model_paper_generator()
         generator.load_past_paper_questions("data/extracted_text/model_paper_questions.json")
-        print("✅ Past Papers Loaded")
-        print(f"   Available Topics: {len(generator.available_topics)}")
+        print("Past Papers Loaded")
+        print(f"Available Topics: {len(generator.available_topics)}")
         
     except Exception as e:
         print(f"⚠️ Warning: Could not auto-load data: {e}")

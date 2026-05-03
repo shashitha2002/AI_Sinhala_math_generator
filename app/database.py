@@ -32,4 +32,4 @@ async def create_indexes():
     # Model papers: lookup by paper_id
     await model_paper_collection.create_index("paper_id", unique=True)
     
-    print("✅ MongoDB indexes created")
+    print("MongoDB indexes created")

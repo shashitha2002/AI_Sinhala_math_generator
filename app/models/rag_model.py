@@ -10,7 +10,6 @@ import google.generativeai as genai
 class SinhalaRAGSystem:
     """
     RAG System for Sinhala Mathematics Question Generation
-    Supports multiple topics with topic-specific configurations
     """
     
     def __init__(self, api_key: str):
@@ -31,14 +30,14 @@ class SinhalaRAGSystem:
         
         # Generation config
         self.generation_config = {
-            'temperature': 0.8,
-            'top_p': 0.95,
-            'top_k': 40,
+            'temperature': 1.0,
+            'top_p': 0.97,
+            'top_k': 64,
             'max_output_tokens': 16384,
         }
         
         # Safety settings
-        self.safety_settings = [
+        self.safety_settings = [    
             {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
             {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
             {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
@@ -263,7 +262,7 @@ class SinhalaRAGSystem:
     x = 4
 
     අවසාන පිළිතුර:
-    - සරල සමීකරණ: x = 4 වැනි ආකාර���ෙන්
+    - සරල සමීකරණ: x = 4 වැනි ආකාරයෙන්
     - සමගාමී සමීකරණ: x = 20, y = 30 වැනි ආකාරයෙන්
     - වර්ගජ සමීකරණ: x = 2 හෝ x = 3 වැනි ආකාරයෙන් (මූල දෙක)"""
             },
@@ -1036,7 +1035,8 @@ class SinhalaRAGSystem:
     difficulty: str,
     num_questions: int,
     context: Dict,
-    existing_count: int = 0
+    existing_count: int = 0,
+    already_generated: List[Dict] = None
 ) -> str:
         """
         Unified prompt builder - works for all topics.
@@ -1058,7 +1058,7 @@ class SinhalaRAGSystem:
         context_section = ""
 
         if context.get('examples'):
-            context_section += "\nREFERENCE EXAMPLES (use similar format):\n"
+            context_section += "\nREFERENCE EXAMPLES (use similar format but vary the scenario):\n"
             for i, ex in enumerate(context['examples'][:2], 1):
                 context_section += f"\nExample {i}:\n{ex['text'][:500]}...\n"
 
@@ -1069,6 +1069,27 @@ class SinhalaRAGSystem:
 
         topic_template = topic_config.get('prompt_template', '')
 
+        # === NEW: Build anti-repetition block ===
+        avoid_section = ""
+        if already_generated:
+            avoid_section = "\n⚠️ ALREADY GENERATED (DO NOT repeat these scenarios, names, or number patterns):\n"
+            for i, q in enumerate(already_generated[-6:], 1):  # Show last 6
+                q_preview = q.get('question', '')[:120]
+                avoid_section += f"  {i}. {q_preview}\n"
+            avoid_section += "\nYou MUST use DIFFERENT:\n"
+            avoid_section += "- Person names (use: සුනිල්, මාලනී, චමිලා, රවීන්ද්‍ර, කුමාරි, ජයසේන, ප්‍රියන්ති, අජිත්, නිලූකා, සමන්)\n"
+            avoid_section += "- Scenarios (bank loans, shop purchases, farming, school events, travel, construction, cooking, sports, crafts, factory)\n"
+            avoid_section += "- Number values (avoid reusing amounts like 50000, 100000; use 37500, 82000, 145000, 63000, etc.)\n"
+            avoid_section += "- Problem structures (if previous was 'person deposits money', try 'person buys on installments' or 'two people compare investments')\n\n"
+
+        # === NEW: Pick a random sub-topic if available ===
+        sub_topics = config.get('sub_topics', [])
+        sub_topic_hint = ""
+        if sub_topics:
+            import random
+            selected_sub = random.sample(sub_topics, min(2, len(sub_topics)))
+            sub_topic_hint = f"\nFOCUS SUB-TOPICS for this batch: {', '.join(selected_sub)}\n"
+
         prompt = f"""You are an expert O/L mathematics teacher creating questions in Sinhala.
 
     TOPIC: {topic}
@@ -1076,12 +1097,22 @@ class SinhalaRAGSystem:
     STEPS: {config.get('steps', '3-4')}
     NUMBER RANGE: {config.get('numbers', 'විචල්‍ය')}
     CONTEXT: {config.get('context', '')}
+    {sub_topic_hint}
 
     {context_section}
+
+    {avoid_section}
 
     {self.SOLUTION_FORMAT_RULES}
 
     {topic_template}
+
+    CRITICAL DIVERSITY RULES:
+    1. Each question MUST have a UNIQUE real-life scenario (not just different numbers in the same template)
+    2. Use DIFFERENT person names in each question
+    3. Use DIFFERENT number values - avoid round numbers like 50000, 100000
+    4. Vary the problem TYPE within the topic (e.g., for interest: simple interest, compound interest, installments, reducing balance)
+    5. At least one question should involve a comparison or multi-step reasoning
 
     IMPORTANT: Generate ALL {num_questions} complete questions. Do NOT stop early.
 
@@ -1272,7 +1303,8 @@ class SinhalaRAGSystem:
                 request_count = min(remaining + 2, 7)
                 
                 prompt = self._build_prompt_with_context(
-                    topic, difficulty, request_count, context, len(all_questions)
+                    topic, difficulty, request_count, context, len(all_questions),
+                    already_generated=all_questions  # Pass what we already have
                 )
                 
                 response = self.model.generate_content(

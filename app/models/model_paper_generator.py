@@ -55,9 +55,9 @@ class ModelPaperGenerator:
         self.min_request_interval = 2
 
         self.generation_config = {
-            'temperature': 0.8,
-            'top_p': 0.95,
-            'top_k': 40,
+            'temperature': 1.0,
+            'top_p': 0.97,
+            'top_k': 64,
             'max_output_tokens': 8192,
         }
 
@@ -191,8 +191,8 @@ class ModelPaperGenerator:
             "questions_by_topic": {k: len(v) for k, v in self.past_paper_by_topic.items()}
         }
     
-    def _get_reference_questions(self, topics: List[str], question_type: str, count: int = 2) -> List[Dict]:
-        """Get reference questions from past papers."""
+    def _get_reference_questions(self, topics: List[str], question_type: str, count: int = 3) -> List[Dict]:
+        """Get reference questions from past papers - with more variety."""
         candidates = []
         
         for topic in topics:
@@ -206,10 +206,12 @@ class ModelPaperGenerator:
             for q in type_questions:
                 if q not in candidates:
                     candidates.append(q)
-                if len(candidates) >= count * 2:
+                if len(candidates) >= count * 3:  # Larger pool
                     break
         
-        return random.sample(candidates, min(count, len(candidates))) if candidates else []
+        # Sample MORE references so the model sees variety
+        sample_count = min(count, len(candidates))
+        return random.sample(candidates, sample_count) if candidates else []
     
     def _select_topics(self, count: int) -> List[str]:
         """Select random topics for questions."""
@@ -230,7 +232,7 @@ class ModelPaperGenerator:
     
     # ==================== SHORT ANSWER GENERATION ====================
     
-    def _build_short_answer_prompt(self, topics: List[str], count: int, references: List[Dict]) -> str:
+    def _build_short_answer_prompt(self, topics: List[str], count: int, references: List[Dict], already_generated: List[Dict] = None) -> str:
         """Build prompt for short answer questions."""
         
         # Format reference examples
@@ -251,7 +253,15 @@ class ModelPaperGenerator:
                             val = step.get('answer', '')
                             if val:
                                 ref_text += f"  • {desc} = {val}\n"
-        
+        # Anti-repetition block
+        avoid_text = ""
+        if already_generated:
+            avoid_text = "\n⚠️ පහත ප්‍රශ්න දැනටමත් ජනනය කර ඇත. මේවා නැවත සාදන්න එපා:\n"
+            for i, q in enumerate(already_generated[-8:], 1):
+                avoid_text += f"  {i}. {q.get('question', '')[:100]}\n"
+            avoid_text += "\nUse DIFFERENT scenarios, person names, and number values for each new question.\n"
+            avoid_text += "Avoid round numbers (50000, 100000). Use realistic values like 37,500 or 82,400.\n\n"
+
         topics_str = ", ".join(topics[:5])
         
         prompt = f"""ඔබ O/L ගණිතය විභාග ප්‍රශ්න සාදන විශේෂඥ ගුරුවරයෙක්.
@@ -260,7 +270,7 @@ class ModelPaperGenerator:
 මාතෘකා: {topics_str}
 
 {ref_text}
-
+{avoid_text}
 === නිමැවුම් ආකෘතිය ===
 
 සෑම ප්‍රශ්නයක් සඳහා මෙම ආකෘතිය හරියටම අනුගමනය කරන්න:
@@ -411,7 +421,7 @@ QUESTION_END
             self._rate_limit_wait()
             
             try:
-                prompt = self._build_short_answer_prompt(topics, batch_count, references)
+                prompt = self._build_short_answer_prompt(topics, batch_count, references, already_generated=all_questions)
                 
                 response = self.model.generate_content(
                     prompt,
@@ -446,7 +456,7 @@ QUESTION_END
     
     # ==================== STRUCTURED QUESTION GENERATION ====================
     
-    def _build_structured_prompt(self, topics: List[str], count: int, references: List[Dict]) -> str:
+    def _build_structured_prompt(self, topics: List[str], count: int, references: List[Dict], already_generated: List[Dict] = None) -> str:
         """Build prompt for structured questions with sub-questions."""
         
         # Format reference examples
@@ -464,6 +474,15 @@ QUESTION_END
                         sq_text = sq.get('sub_question', '')[:100]
                         ref_text += f"  ({chr(ord('අ') + j)}) {sq_text}...\n"
         
+        # Anti-repetition block
+        avoid_text = ""
+        if already_generated:
+            avoid_text = "\n⚠️ පහත ප්‍රශ්න දැනටමත් ජනනය කර ඇත. මේවා නැවත සාදන්න එපා:\n"
+            for i, q in enumerate(already_generated[-8:], 1):
+                avoid_text += f"  {i}. {q.get('question', '')[:100]}\n"
+            avoid_text += "\nUse DIFFERENT scenarios, person names, and number values for each new question.\n"
+            avoid_text += "Avoid round numbers (50000, 100000). Use realistic values like 37,500 or 82,400.\n\n"
+
         topics_str = ", ".join(topics)
         
         prompt = f"""ඔබ O/L ගණිතය විභාග ප්‍රශ්න සාදන විශේෂඥ ගුරුවරයෙක්.
@@ -472,7 +491,7 @@ QUESTION_END
 මාතෘකා: {topics_str}
 
 {ref_text}
-
+{avoid_text}
 === ව්‍යුහගත ප්‍රශ්නයක ලක්ෂණ ===
 1. ප්‍රධාන සන්දර්භයක් හෝ තත්ත්වයක් විස්තර කරයි
 2. උප ප්‍රශ්න 3-5ක් අඩංගු වේ (අ, ආ, ඇ, ඈ, ඉ)
@@ -664,7 +683,7 @@ STRUCTURED_END
             self._rate_limit_wait()
             
             try:
-                prompt = self._build_structured_prompt(topics, min(2, remaining), references)
+                prompt = self._build_structured_prompt(topics, min(2, remaining), references, already_generated=all_questions)
                 
                 response = self.model.generate_content(
                     prompt,
@@ -701,7 +720,7 @@ STRUCTURED_END
     
     # ==================== ESSAY TYPE GENERATION ====================
     
-    def _build_essay_prompt(self, topics: List[str], count: int, references: List[Dict]) -> str:
+    def _build_essay_prompt(self, topics: List[str], count: int, references: List[Dict], already_generated: List[Dict] = None) -> str:
         """Build prompt for essay type questions with real-life scenarios."""
         
         # Format reference examples
@@ -712,6 +731,14 @@ STRUCTURED_END
                 ref_text += f"\nඋදාහරණ {i}:\n"
                 ref_text += f"ප්‍රශ්නය: {ref.get('question', '')[:300]}...\n"
         
+        avoid_text = ""
+        if already_generated:
+            avoid_text = "\n⚠️ පහත ප්‍රශ්න දැනටමත් ජනනය කර ඇත. මේවා නැවත සාදන්න එපා:\n"
+            for i, q in enumerate(already_generated[-8:], 1):
+                avoid_text += f"  {i}. {q.get('question', '')[:100]}\n"
+            avoid_text += "\nUse DIFFERENT scenarios, person names, and number values for each new question.\n"
+            avoid_text += "Avoid round numbers (50000, 100000). Use realistic values like 37,500 or 82,400.\n\n"
+
         topics_str = ", ".join(topics)
         
         prompt = f"""ඔබ O/L ගණිතය විභාග ප්‍රශ්න සාදන විශේෂඥ ගුරුවරයෙක්.
@@ -720,7 +747,7 @@ STRUCTURED_END
 මාතෘකා: {topics_str}
 
 {ref_text}
-
+{avoid_text} 
 === රචනා ප්‍රශ්නයක ලක්ෂණ ===
 1. සැබෑ ජීවිත තත්ත්වයක් විස්තරාත්මකව ඉදිරිපත් කරයි
 2. විස්තරය දිග විය යුතුය (වාක්‍ය 3-5)
@@ -973,7 +1000,7 @@ ESSAY_END
             self._rate_limit_wait()
             
             try:
-                prompt = self._build_essay_prompt(topics, 1, references)
+                prompt = self._build_essay_prompt(topics, 1, references, already_generated=all_questions)
                 
                 response = self.model.generate_content(
                     prompt,
